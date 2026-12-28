@@ -125,7 +125,13 @@ Run the package with `python -m fusion_router` or the installed `fusion-router` 
 
 The example config defaults to loopback (`127.0.0.1`). The router rejects non-loopback binds; do not proxy or expose the service to untrusted clients without adding an appropriate authentication and network-security layer. The `.gitignore` excludes local credentials, `config.toml`, account caches, IDE settings, and runtime state. Review staged files before publishing.
 
-## Contributing
+A deterministic offline routing-policy benchmark is included:
+
+```powershell
+& .\.venv\Scripts\python.exe benchmarks\routing_benchmark.py
+```
+
+It validates workflow choices for representative simple, mechanical, high-risk, and recovery turns. It does not claim real task-completion quality; add live, judge-scored benchmark cases before comparing workflows on cost or success rate.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). The project is distributed under the [MIT License](LICENSE).
 

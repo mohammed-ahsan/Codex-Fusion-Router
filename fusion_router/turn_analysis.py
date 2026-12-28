@@ -47,6 +47,36 @@ class TurnSignals:
     recovering: bool
     high_risk: bool
     task_index: int | None
+    intent: str
+    scope: str
+    reversibility: str
+    verifiability: str
+    confidence: float
+
+
+def _classify_task(prompt, score, recovering, high_risk):
+    lowered = prompt.casefold()
+    if recovering:
+        intent = "recovery"
+    elif re.search(r"\b(?:debug|diagnos|investigat|find why|why does|why is)\w*\b", lowered):
+        intent = "debug"
+    elif re.search(r"\b(?:review|audit|critique|assess)\b", lowered):
+        intent = "review"
+    elif re.search(r"\b(?:design|architect|plan)\b", lowered):
+        intent = "design"
+    elif re.search(r"\b(?:implement|refactor|migrat|build|create|add|fix|change)\w*\b", lowered):
+        intent = "change"
+    elif re.search(r"\b(?:explain|describe|compare|summari[sz]e|what|how|when|where|who)\b", lowered):
+        intent = "explanation"
+    else:
+        intent = "general"
+
+    action_requested = bool(_CHANGE_REQUEST.search(prompt))
+    scope = "cross_component" if score >= 2400 else "multi_step" if score >= 1000 else "local"
+    reversibility = "caution" if high_risk else "reversible" if action_requested else "read_only"
+    verifiability = "automated" if re.search(r"\b(?:test|tests|build|lint|typecheck|verify|validate)\b", lowered) else "reviewable"
+    confidence = 0.9 if high_risk or recovering else 0.75 if action_requested or score >= 1000 else 0.6
+    return intent, scope, reversibility, verifiability, confidence
 
 
 def has_image_input(items):
@@ -141,4 +171,9 @@ def inspect_turn(items):
                     checking_results = False
     key = hashlib.sha256(json.dumps(user, sort_keys=True).encode()).digest()
     score, high_risk = _score_task(prompt)
-    return TurnSignals(prompt, key, score, trailing_failures == 2, high_risk, task_index)
+    recovering = trailing_failures == 2
+    intent, scope, reversibility, verifiability, confidence = _classify_task(
+        prompt, score, recovering, high_risk,
+    )
+    return TurnSignals(prompt, key, score, recovering, high_risk, task_index,
+                       intent, scope, reversibility, verifiability, confidence)

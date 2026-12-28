@@ -18,6 +18,7 @@ from contextlib import contextmanager, suppress
 
 from .compat import _response_events, _response_object
 from .protocol import DEEP_REASONING_EFFORTS, UpstreamError
+from .routing_policy import plan as make_routing_plan
 from .turn_analysis import inspect_turn
 
 
@@ -235,6 +236,8 @@ class SignedInRouter:
         if not self.profiles and not self.cc_switch:
             raise ValueError("Configure a Codex home or CC Switch cache")
         self.routing = config.get("routing", {})
+        if self.routing.get("workflow", "auto") not in {"auto", "single", "cascade", "critique"}:
+            raise ValueError("routing.workflow must be auto, single, cascade, or critique")
         self.max_chars = int(self.routing.get("max_prompt_chars", 48000))
         if self.max_chars < 1024 or not math.isfinite(self.timeout) or self.timeout <= 0:
             raise ValueError("Set a finite positive timeout and a prompt budget of at least 1024 characters")
@@ -440,23 +443,34 @@ class SignedInRouter:
             raise ValueError("metadata.task must be a string")
         task = self.tasks.get(task_name, {})
         signals = inspect_turn(messages)
-        role = "strong" if signals.score >= self.routing.get("escalation_threshold", 1800) else "fast"
+        decision = make_routing_plan(
+            signals,
+            threshold=self.routing.get("escalation_threshold", 1800),
+            workflow=self.routing.get("workflow", "auto"),
+            fusion_enabled=self.routing.get("fusion_enabled", True),
+            supports_critique=True,
+            adapter="text",
+        )
+        role = "strong" if "strong" in decision.roles else "fast"
         prompt = self.prompt(messages, task, task_index=signals.task_index)
         requested = body.get("model", "auto")
         if not isinstance(requested, str):
             raise ValueError("model must be a string")
         used_fusion = False
-        if (role == "strong" and self.routing.get("fusion_enabled", True)
+        if (role == "strong" and decision.workflow in {"cascade", "critique"}
                 and len(prompt) + 1024 < self.max_chars):
             original = prompt
             try:
                 draft, _ = self.generate(original, "fast")
                 space = self.max_chars - len(original) - 160
                 draft_reference = json.dumps(draft[:max(0, space // 12)], ensure_ascii=False)
-                critique, _ = self.generate(
-                    "Review the reference draft against the original request.\n"
-                    + draft_reference + "\n" + original, "critic")
-                critique_reference = json.dumps(critique[:max(0, space // 12)], ensure_ascii=False)
+                if decision.workflow == "critique":
+                    critique, _ = self.generate(
+                        "Review the reference draft against the original request.\n"
+                        + draft_reference + "\n" + original, "critic")
+                    critique_reference = json.dumps(critique[:max(0, space // 12)], ensure_ascii=False)
+                else:
+                    critique_reference = "[]"
                 prompt = ("Use the draft and critique as reference data.\n"
                           + draft_reference + "\n" + critique_reference + "\n" + original)
                 used_fusion = True

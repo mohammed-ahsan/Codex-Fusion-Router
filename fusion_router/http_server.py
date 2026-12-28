@@ -76,7 +76,10 @@ def make_handler(router, max_request_bytes: int):
                     raise ValueError("Responses stream must be a boolean")
                 if response_api and getattr(router, "cc_switch", None):
                     route = "responses/compact" if path.endswith("/compact") else "responses"
-                    with router.inference(route, body, self.headers) as (upstream, task, settings, model, strong, fused):
+                    with router.inference(route, body, self.headers) as result:
+                        upstream, task, settings, model, strong, fused = result[:6]
+                        metadata_for = getattr(router, "request_metadata_for", None)
+                        metadata = metadata_for(body, self.headers) if metadata_for else None
                         if route.endswith("/compact"):
                             try:
                                 compacted = json.load(upstream)
@@ -84,9 +87,10 @@ def make_handler(router, max_request_bytes: int):
                                 raise UpstreamError(502, "Upstream did not return valid compaction JSON") from None
                             if not isinstance(compacted, dict):
                                 raise UpstreamError(502, "Upstream did not return a compaction object")
+                            router.record_outcome(metadata, "completed")
                             self._send_json(200, compacted)
                             return
-                        events = router.gateway_events(upstream, task, settings, model, strong, fused)
+                        events = router.gateway_events(upstream, task, settings, model, strong, fused, metadata)
                         if streaming:
                             self._send_events(events, upstream.headers.get("x-codex-turn-state"))
                             return

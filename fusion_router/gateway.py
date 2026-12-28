@@ -16,8 +16,10 @@ from http.client import HTTPException
 from threading import Lock
 
 from .protocol import DEEP_REASONING_EFFORTS, UpstreamError, _iter_sse_events
+from .routing_policy import plan as make_routing_plan
 from .signed_in import SignedInRouter
 from .turn_analysis import has_image_input, inspect_turn
+from .outcomes import add_outcome, load_outcomes, save_outcomes
 from .usage import load_usage, save_usage, token_count
 
 
@@ -78,13 +80,19 @@ class CodexGateway(SignedInRouter):
         self.affinity = OrderedDict()
         self.task_context = OrderedDict()
         self.plans = OrderedDict()
+        self.routing_decisions = OrderedDict()
+        self.request_metadata = OrderedDict()
         self.pending_plans = {}
         self.classifier_cooldowns = OrderedDict()
         self.active_requests = Counter()
         self.usage = OrderedDict()
+        self.outcomes = OrderedDict()
         self.usage_file_lock = Lock()
+        self.outcome_file_lock = Lock()
         if self.routing.get("persist_usage_stats", False):
             self.usage.update(load_usage(self.root))
+        if self.routing.get("persist_outcomes", False):
+            self.outcomes.update(load_outcomes(self.root))
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def task_for(self, headers):
@@ -360,11 +368,27 @@ class CodexGateway(SignedInRouter):
             raise ValueError("Responses input item types must be text")
         signals = inspect_turn(body["input"])
         needs_image = has_image_input(items)
+        task, settings = self.task_for(headers)
+        decision = make_routing_plan(
+            signals,
+            threshold=self.routing.get("escalation_threshold", 1800),
+            workflow=self.routing.get("workflow", "auto"),
+            fusion_enabled=self.routing.get("gateway_fusion_enabled", True),
+            supports_critique=False,
+            adapter="gateway",
+        )
+        strong = signals.recovering or signals.score >= self.routing.get("escalation_threshold", 1800)
+        decision_record = decision.as_record()
+        decision_record["selected_model"] = None
+        decision_record["selected_account"] = None
+        decision_record["reasoning_effort"] = None
+        decision_record["fallback_reasons"] = list(decision.fallback_reasons)
+        with self.lock:
+            self.remember(self.routing_decisions, decision.decision_id, decision_record)
         compacting = route.endswith("/compact") or any(
             isinstance(item, dict) and item.get("type") == "compaction_trigger" for item in items
         )
         strong = signals.recovering or signals.score >= self.routing.get("escalation_threshold", 1800)
-        task, settings = self.task_for(headers)
         payload = dict(body)
         if isinstance(payload["input"], str):
             payload["input"] = [{"role": "user", "content": payload["input"]}]
@@ -384,6 +408,7 @@ class CodexGateway(SignedInRouter):
             payload.setdefault("prompt_cache_key", session)
         attempted = set()
         last_error = None
+        record = None
         for name, model, info in self.select(body, session, strong, signals.key, needs_image):
             if name in attempted:
                 continue
@@ -392,6 +417,23 @@ class CodexGateway(SignedInRouter):
                     continue
             attempted.add(name)
             payload["model"] = model
+            record = {
+                "decision_id": decision.decision_id,
+                "model": model,
+                "account": name,
+                "workflow": decision.workflow,
+                "started": time.monotonic(),
+                "retries": max(0, len(attempted) - 1),
+                "input_tokens": None,
+                "output_tokens": None,
+                "cached_tokens": None,
+                "reasoning_effort": None,
+                "status": "incomplete",
+                "recorded": False,
+            }
+            with self.lock:
+                self.remember(self.request_metadata, (session, signals.key), record)
+                decision_record.update(selected_model=model, selected_account=name)
             fused = False
             with self.track_request(name):
                 try:
@@ -402,6 +444,7 @@ class CodexGateway(SignedInRouter):
                             payload["reasoning"] = reasoning
                         else:
                             payload.pop("reasoning", None)
+                        record["reasoning_effort"] = reasoning.get("effort")
                         with self.lock:
                             if self.unavailable_until.get(name, 0) > time.monotonic():
                                 continue
@@ -413,6 +456,7 @@ class CodexGateway(SignedInRouter):
                         raise
                 except UpstreamError as error:
                     if not error.retryable:
+                        self.record_outcome(record, "failed")
                         raise
                     last_error = error
                     continue
@@ -424,22 +468,78 @@ class CodexGateway(SignedInRouter):
                     yield response, task, settings, model, strong, fused
                 return
         if last_error:
+            self.record_outcome(record, "failed")
             raise last_error
+        self.record_outcome(record, "failed")
         if needs_image:
             raise UpstreamError(503, "No eligible CC Switch Codex account and model for image input")
         raise UpstreamError(503, "No eligible CC Switch Codex account and model")
 
-    def gateway_events(self, response, task, settings, model, strong, fused):
+    def request_metadata_for(self, body, headers):
+        raw_session = headers.get("session_id") or headers.get("conversation_id") or body.get("prompt_cache_key")
+        session = raw_session if isinstance(raw_session, str) and len(raw_session) <= 256 else None
+        signals = inspect_turn(body.get("input", ""))
+        with self.lock:
+            return self.request_metadata.get((session, signals.key))
+
+    def record_outcome(self, metadata, status, usage=None):
+        if not metadata or metadata.get("recorded"):
+            return
+        metadata["recorded"] = True
+        usage = usage if isinstance(usage, dict) else {}
+        input_details = usage.get("input_tokens_details")
+        input_tokens = token_count(usage, "input_tokens")
+        output_tokens = token_count(usage, "output_tokens")
+        cached_tokens = token_count(input_details, "cached_tokens")
+        metadata.update(
+            status=status,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
+        )
+        metrics_key = json.dumps(
+            [metadata.get("workflow", "auto"), metadata.get("model", "unknown"), status],
+            separators=(",", ":"),
+        )
+        with self.outcome_file_lock:
+            with self.lock:
+                add_outcome(
+                    self.outcomes,
+                    metrics_key,
+                    status=status,
+                    retries=metadata.get("retries", 0),
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    cached_tokens=cached_tokens,
+                    latency_ms=(time.monotonic() - metadata.get("started", time.monotonic())) * 1000,
+                    estimated_cost=None,
+                )
+                snapshot = OrderedDict((key, dict(row)) for key, row in self.outcomes.items())
+            if self.routing.get("persist_outcomes", False):
+                save_outcomes(self.root, snapshot)
+
+    def gateway_events(self, response, task, settings, model, strong, fused, metadata=None):
+        terminal = False
         for event, item in response_events(response):
             if event == "response.completed":
-                self.observe_usage(model, strong, item["response"].get("usage"))
+                usage = item["response"].get("usage")
+                self.observe_usage(model, strong, usage)
+                self.record_outcome(metadata, "completed", usage)
                 if task and settings.get("checkpoint"):
                     self.record_checkpoint(task, model, "strong" if strong else "fast", fused)
-            yield event, item
+            elif event in {"response.incomplete", "response.cancelled"}:
+                usage = item.get("response", {}).get("usage")
+                self.record_outcome(metadata, "incomplete", usage)
+            elif event in {"response.failed", "error"}:
+                self.record_outcome(metadata, "failed")
             if event in _TERMINAL_EVENTS:
+                terminal = True
+            yield event, item
+            if terminal:
                 return
+        self.record_outcome(metadata, "incomplete")
         yield "error", {"type": "error", "code": "upstream_stream_incomplete",
-                        "message": "The upstream Responses stream ended before a terminal event"}
+                         "message": "The upstream Responses stream ended before a terminal event"}
 
     def observe_usage(self, model, strong, usage, *, classifier=False):
         output = token_count(usage, "output_tokens")
