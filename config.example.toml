@@ -1,0 +1,41 @@
+[server]
+host = "127.0.0.1"
+port = 8787
+max_request_bytes = 2000000
+
+[codex]
+# Set the full path to the native executable if automatic discovery fails.
+# executable = 'C:\path\to\codex.exe'
+timeout = 180
+
+[profiles.primary]
+home = "~/.codex"
+
+[profiles.secondary]
+home = "~/.codex-fusion-secondary"
+enabled = false
+
+[routing]
+fusion_enabled = true
+gateway_auto_models = true
+gateway_auto_effort = true
+gateway_fusion_enabled = true
+log_token_usage = false
+persist_usage_stats = false
+escalation_threshold = 1800
+max_prompt_chars = 48000
+# Optional preference lists. IDs must occur in the signed-in account catalog.
+fast = []
+strong = []
+critic = []
+
+[tasks.default]
+docs = ["AGENTS.md"]
+
+[tasks.maintenance]
+docs = ["AGENTS.md", "README.md"]
+checkpoint = true
+
+# Optional. Enable to use CC Switch Codex accounts.
+# [cc_switch]
+# cache = "~/.cc-switch/codex_oauth_auth.json"

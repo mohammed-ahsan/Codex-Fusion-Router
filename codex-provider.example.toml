@@ -1,0 +1,14 @@
+# Merge into the Codex user configuration or a selected user profile.
+model = "gpt-6-luna"
+model_provider = "fusion"
+
+[model_providers.fusion]
+name = "Codex Fusion Router"
+base_url = "http://127.0.0.1:8787/v1"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+# http_headers = { "X-Fusion-Task" = "maintenance" }
+
+[model_providers.fusion.capabilities]
+remote_compaction = "unsupported"
