@@ -1,6 +1,6 @@
 # Codex Fusion Router
 
-[![Tests](https://github.com/mohammad-ahsan/codex-fusion-router/actions/workflows/tests.yml/badge.svg)](https://github.com/mohammad-ahsan/codex-fusion-router/actions/workflows/tests.yml) [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Tests](https://github.com/mohammed-ahsan/Codex-Fusion-Router/actions/workflows/tests.yml/badge.svg)](https://github.com/mohammed-ahsan/Codex-Fusion-Router/actions/workflows/tests.yml) [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 A local, OpenAI-compatible multi-model router for Codex. It routes through official Codex App Server sessions authenticated with ChatGPT, with optional CC Switch sign-ins. Runs on Python 3.11+ with no third-party runtime dependencies. It does not use OpenAI API keys for Codex App Server routing.
 
@@ -27,8 +27,8 @@ A local, OpenAI-compatible multi-model router for Codex. It routes through offic
 Clone the repository and copy the example configuration. The router looks for the native Codex executable on `PATH` or in the Windows npm installation; set `codex.executable` in `config.toml` if discovery fails.
 
 ```powershell
-git clone https://github.com/mohammad-ahsan/codex-fusion-router.git
-Set-Location codex-fusion-router
+git clone https://github.com/mohammed-ahsan/Codex-Fusion-Router.git
+Set-Location Codex-Fusion-Router
 Copy-Item config.example.toml config.toml
 python -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -e .
@@ -61,26 +61,6 @@ Merge [codex-provider.example.toml](codex-provider.example.toml) into your Codex
 Codex loads project instructions and skills, executes tools on the host, and applies its own sandbox and approvals. The router forwards Responses items and SSE events, including tool calls and their results. Keep HTTP transport enabled so Codex can replay input for follow-ups.
 
 The gateway preserves the client's cache key and reuses the account and model during a turn. Replayed encrypted reasoning or compaction state pins both across turns. When the client requests encrypted reasoning, automatic routing for a new fast turn prefers models that support both low and deep effort so later turns can raise effort on the same model. A pinned model can use only the effort levels it advertises. New conversations prefer the eligible account with fewer active requests when routes are otherwise equivalent. The example uses Codex's local compaction. The gateway preserves compaction items and triggers in Responses streams where supported upstream. The tested ChatGPT upstream does not expose the legacy `/responses/compact` route. Set `gateway_auto_models = false` to pin the client model or `gateway_auto_effort = false` to keep its supported reasoning effort.
-
-## Use from Codex
-
-Start the router with the CC Switch cache configured and merge [codex-provider.example.toml](codex-provider.example.toml) into your Codex user configuration. Codex loads its project instructions and skills, runs tools on the host, and applies its own sandbox and approvals. The router forwards Responses items and SSE events, including tool calls and their results. Keep HTTP transport enabled so Codex can replay input for follow-ups.
-
-To use a named user profile, save the example as `~/.codex/fusion.config.toml` and launch Codex with `codex --profile fusion`.
-
-The gateway preserves the client's cache key and reuses the account and model during a turn. Replayed encrypted reasoning or compaction state pins both across turns. When the client requests encrypted reasoning, automatic routing for a new fast turn prefers models that support both low and deep effort so later turns can raise effort on the same model. A pinned model can use only the effort levels it advertises. New conversations prefer the eligible account with fewer active requests when routes are otherwise equivalent. The example uses Codex's local compaction. The gateway preserves compaction items and triggers in the Responses stream where supported upstream. The tested ChatGPT upstream does not expose the legacy `/responses/compact` route. Set `gateway_auto_models = false` to pin the client model or `gateway_auto_effort = false` to keep its supported reasoning effort.
-
-When a task qualifies for strong routing and could use either medium or high effort, gateway fusion can use a configured fast model at its lowest supported effort to classify a short excerpt. Recognized high-risk tasks go directly to deep reasoning. Concurrent requests for the same session, prompt, account, and model share the classifier call. Failed, incomplete, or timed-out classifications fall back to high effort. A classifier rate limit or overload pauses classifier calls for that account while the main request proceeds. Set `gateway_fusion_enabled = false` to disable the extra call. Set `persist_usage_stats = true` to retain rolling output-token measurements in `.fusion/model-usage.json` across restarts, and `log_token_usage = true` to log token counts separately for inference and classification, including cache-write and reasoning counts when upstream provides them. These measurements are telemetry only. The statistics and logs retain no prompt text or tool data.
-
-If the two most recent distinct finished tool results in a turn report failure, the gateway requests the model's highest advertised effort on the existing route without a classifier call. Tool results can carry exit status in plain text or a typed text part. Replayed results, pending results, and earlier user turns do not count toward escalation. A subsequent successful tool result clears the recovery signal. A client-supplied persistent reasoning deadline takes precedence over automatic effort. A classifier decision is cached only after a complete response.
-
-Image input in messages and tool outputs requires a model that supports images. Older catalogs without modality metadata follow the App Server default for text and images. An explicit model pin still applies.
-
-If an upstream stream ends before a valid terminal event, streaming callers receive an SSE error and non-streaming callers receive HTTP 502. An unreadable or malformed upstream compaction response also returns HTTP 502. An upstream `response.incomplete` event preserves the response, including available partial output and the reason it stopped. For HTTP 429 and 503, the router accepts seconds and HTTP dates in `Retry-After` and caps cooldowns at one hour. A main inference error can cool down the account and returns the retry window in seconds if the error reaches the client. An upstream `x-should-retry: false` on the main request stops failover.
-
-Set `X-Fusion-Task` in the provider headers to select a configured task. Its bounded reference docs refresh on a new user turn and stay stable during tool calls for that turn. Configured checkpoint tasks also write local routing metadata, including whether the gateway received a fusion classification.
-
-[Codex gateway requirements](https://learn.chatgpt.com/docs/enterprise/gateway-compatibility) · [Codex configuration](https://learn.chatgpt.com/docs/config-file/config-reference) · [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 
 ## Routing
 
@@ -144,21 +124,6 @@ Run the package with `python -m fusion_router` or the installed `fusion-router` 
 ## Configuration and security notes
 
 The example config defaults to loopback (`127.0.0.1`). The router rejects non-loopback binds; do not proxy or expose the service to untrusted clients without adding an appropriate authentication and network-security layer. The `.gitignore` excludes local credentials, `config.toml`, account caches, IDE settings, and runtime state. Review staged files before publishing.
-
-## Project layout
-
-| Path | Responsibility |
-| --- | --- |
-| `fusion_router/cli.py` | Startup, configuration entry point, and inventory command |
-| `fusion_router/http_server.py` | Loopback HTTP routes and SSE delivery |
-| `fusion_router/gateway.py` | Codex Responses gateway, routing, and usage feedback |
-| `fusion_router/signed_in.py` | App Server sessions, account discovery, quotas, and text routing |
-| `fusion_router/protocol.py` | Prompt scoring, upstream errors, and SSE parsing |
-| `fusion_router/turn_analysis.py` | Local prompt and tool-result signals for the current turn |
-| `fusion_router/inventory.py` | Read-only CC Switch account metadata |
-| `fusion_router/usage.py` | Optional local storage of aggregate token measurements |
-| `fusion_router/compat.py` | Existing text and legacy adapter interfaces |
-| `tests/` | Standard-library regression and protocol tests |
 
 ## Contributing
 
